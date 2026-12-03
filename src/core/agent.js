@@ -978,7 +978,29 @@ ${this.tools.getIrreversibleGateContext()}`;
 
   // ── Main turn ──────────────────────────────────────────────────────────────
 
-  async run(userMessage) {
+  /**
+   * @param {string} userMessage
+   * @param {{onToken?: (deltaText: string) => void}} [opts] — pass onToken to
+   *   get the final answer's text as it's generated (real token streaming,
+   *   where the underlying provider supports it — see puter_client.js's
+   *   sendMessageStream/runChainStream) instead of only once the whole turn
+   *   finishes. Every existing caller (REPL, channels, MCP) omits this and
+   *   behaves exactly as before — see _send() just below for the one seam
+   *   this touches. onToken fires for every model turn, including ones that
+   *   go on to make a tool call, not just the final reply — most models
+   *   emit little or no text before a tool call, but a caller rendering
+   *   streamed text live should be prepared for an occasional short
+   *   "thinking out loud" preamble ahead of a tool call indicator.
+   */
+  async run(userMessage, { onToken } = {}) {
+    // Small shared seam: the only thing streaming changes about run()'s
+    // normal pipeline is *how* each model turn is fetched. Everything else
+    // (reasoning tiers, conductor routing, tool loop, memory/task logging)
+    // is identical and untouched below.
+    const _send = onToken
+      ? (chat, input) => chat.sendMessageStream(input, onToken)
+      : (chat, input) => chat.sendMessage(input);
+
     // Fresh per turn — see the field's own comment for why.
     this._voiceState.sent = false;
 
@@ -1000,6 +1022,7 @@ ${this.tools.getIrreversibleGateContext()}`;
           { role: 'model', parts: [{ text: forced.answer }] },
         );
         if (this.history.length > MAX) this.history = this.history.slice(-MAX);
+        if (onToken) onToken(forced.answer); // one shot — this path never streams token-by-token
         return forced.answer;
       }
 
@@ -1016,6 +1039,7 @@ ${this.tools.getIrreversibleGateContext()}`;
         { role: 'model', parts: [{ text: notice }] },
       );
       if (this.history.length > MAX) this.history = this.history.slice(-MAX);
+      if (onToken) onToken(notice); // one shot — this path never streams token-by-token
       return notice;
     }
 
@@ -1037,6 +1061,7 @@ ${this.tools.getIrreversibleGateContext()}`;
         );
         const MAX = parseInt(process.env.MAX_HISTORY_TURNS || '20') * 2;
         if (this.history.length > MAX) this.history = this.history.slice(-MAX);
+        if (onToken) onToken(localResult.answer); // one shot — this path never streams token-by-token
         return localResult.answer;
       }
     }
@@ -1157,7 +1182,7 @@ ${effectiveUserMessage}`;
       { role: 'user', parts: [{ text: userMessage }] },
     ];
 
-    let result   = await chat.sendMessage(sentMessage);
+    let result   = await _send(chat, sentMessage);
     let response = result.response;
     const toolsUsedThisTurn = [];
 
@@ -1196,7 +1221,7 @@ ${effectiveUserMessage}`;
 
       newTurns.push({ role: 'user', parts: funcResponses });
 
-      result   = await chat.sendMessage(funcResponses);
+      result   = await _send(chat, funcResponses);
       response = result.response;
     }
 
